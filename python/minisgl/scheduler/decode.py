@@ -25,7 +25,7 @@ class DecodeManager:
         return None
 
     @property
-    def inflight_tokens(self) -> int:
+    def inflight_tokens(self) -> int: ## estimated number of token required for decode
         tokens_reserved = (self.page_size - 1) * len(self.running_reqs)  # 1 page reserved
         return sum(req.remain_len for req in self.running_reqs) + tokens_reserved
 

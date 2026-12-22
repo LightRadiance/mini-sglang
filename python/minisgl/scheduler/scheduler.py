@@ -98,8 +98,8 @@ class Scheduler(SchedulerIOMixin):
         forward_input = self._schedule_next_batch()
         ongoing_data = None
         if forward_input is not None:
-            with self.engine_stream_ctx:  # run the batch in the engine's stream
-                self.engine.stream.wait_stream(self.stream)
+            with self.engine_stream_ctx:  # run the batch in the engine's stream ## Different Stream process different work
+                self.engine.stream.wait_stream(self.stream) 
                 ongoing_data = (forward_input, self._forward(forward_input))
 
         self._process_last_data(last_data)
@@ -143,7 +143,7 @@ class Scheduler(SchedulerIOMixin):
         copy_done.synchronize()
         reply: List[DetokenizeMsg] = []
         new_finished_reqs: Set[Req] = set()
-        with self.cache_manager.lazy_free_region():
+        with self.cache_manager.lazy_free_region(): ## context manager function, lazy free
             for i, req in enumerate(batch.reqs):
                 if isinstance(req, ChunkedReq):
                     continue
@@ -186,7 +186,7 @@ class Scheduler(SchedulerIOMixin):
                 logger.warning_rank0(
                     f"Adjust max_tokens to {max_output_len} for request {msg.uid}."
                 )
-            self.prefill_manager.add_one_req(msg)
+            self.prefill_manager.add_one_req(msg) ## add to pending list
         elif isinstance(msg, AbortBackendMsg):
             logger.debug_rank0("Aborting request %d", msg.uid)
             req_to_free = self.prefill_manager.abort_req(msg.uid)
@@ -202,13 +202,13 @@ class Scheduler(SchedulerIOMixin):
         self.cache_manager.cache_req(req, finished=True)
 
     def _prepare_batch(self, batch: Batch) -> ForwardInput:
-        self.engine.graph_runner.pad_batch(batch)
-        self.cache_manager.allocate_paged(batch.reqs)
-        batch.positions = _make_positions(batch, self.device)
-        input_mapping = _make_input_tuple(batch, self.device)
-        write_mapping = _make_write_tuple(batch, self.device)
-        batch.out_loc = self.engine.page_table[input_mapping]
-        self.engine.attn_backend.prepare_metadata(batch)
+        self.engine.graph_runner.pad_batch(batch) ## pad for cuda graph
+        self.cache_manager.allocate_paged(batch.reqs) ## fill page table
+        batch.positions = _make_positions(batch, self.device) ## exp: [0, 1, 2] + [2, 3, 4] = [0, 1, 2, 2, 3, 4]
+        input_mapping = _make_input_tuple(batch, self.device) ## table index 和 input position(extend len 部分)
+        write_mapping = _make_write_tuple(batch, self.device) ## table index 和 output position(new token 部分)
+        batch.out_loc = self.engine.page_table[input_mapping] ## new kv position to write(extend len 部分)
+        self.engine.attn_backend.prepare_metadata(batch) ## Prefill: FlashAttention Decode: FlashInfer
         return ForwardInput(
             batch=batch,
             sample_args=self.engine.sampler.prepare(batch),
@@ -226,10 +226,10 @@ class Scheduler(SchedulerIOMixin):
 
     def _forward(self, forward_input: ForwardInput) -> ForwardOutput:
         batch, sample_args, input_mapping, output_mapping = forward_input
-        batch.input_ids = self.token_pool[input_mapping]
+        batch.input_ids = self.token_pool[input_mapping] 
         forward_output = self.engine.forward_batch(batch, sample_args)
         self.token_pool[output_mapping] = forward_output.next_tokens_gpu
-        self.decode_manager.filter_reqs(forward_input.batch.reqs)
+        self.decode_manager.filter_reqs(forward_input.batch.reqs) ## add req which "can_decode()"(complete prefill can add and achieve max_device_len need remove)
         return forward_output
 
 

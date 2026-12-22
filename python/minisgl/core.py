@@ -76,7 +76,7 @@ class Batch:
     input_ids: torch.Tensor = field(init=False)
     positions: torch.Tensor = field(init=False)
     out_loc: torch.Tensor = field(init=False)
-    padded_reqs: List[Req] = field(init=False)
+    padded_reqs: List[Req] = field(init=False) ## for cuda graph
     # this field should be set by attention backend
     attn_metadata: BaseAttnMetadata = field(init=False)
 

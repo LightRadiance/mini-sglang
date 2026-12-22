@@ -42,18 +42,18 @@ class PrefillAdder:
 
         # TODO: consider host cache match case
         handle = self.cache_manager.match_req(req).cuda_handle
-        cached_len = handle.cached_len
-        # TODO: better estimate policy
+        cached_len = handle.cached_len ## find the matched cached len
+        # TODO: better estimate policy ## conservative policy
         extend_len = req.input_len - cached_len
-        estimated_len = extend_len + req.output_len
+        estimated_len = extend_len + req.output_len ## estimated max kv cache space
 
         if estimated_len + self.reserved_size > self.cache_manager.available_size:
             return None
-        self.cache_manager.lock(handle)
+        self.cache_manager.lock(handle) ## prevent being releasing
         if estimated_len + self.reserved_size > self.cache_manager.available_size:
             return self.cache_manager.unlock(handle)
 
-        table_idx = self.table_manager.allocate()
+        table_idx = self.table_manager.allocate() ## Get free slot(one row)
         if cached_len > 0:  # NOTE: set the cached part
             device_ids = self.table_manager.token_pool[table_idx][:cached_len]
             page_entry = self.table_manager.page_table[table_idx][:cached_len]
@@ -92,7 +92,7 @@ class PrefillAdder:
     def try_add_one(self, pending_req: PendingReq) -> Req | None:
         if self.token_budget <= 0:
             return None
-
+        ## all in _add_one_req, but some need allocate resource
         if chunked_req := pending_req.chunked_req:
             return self._add_one_req(
                 pending_req=pending_req,
@@ -142,12 +142,12 @@ class PrefillManager:
                 if isinstance(req, ChunkedReq):
                     pending_req.chunked_req = req
                     chunked_list.append(pending_req)
-                reqs.append(req)
+                reqs.append(req) ## valid computation
             else:
                 break  # We cannot add more requests
         if len(reqs) == 0:
             return None
-        self.pending_list = chunked_list + self.pending_list[len(reqs) :]
+        self.pending_list = chunked_list + self.pending_list[len(reqs) :] ## keep unprocessed ones
         return Batch(reqs=reqs, phase="prefill")
 
     def abort_req(self, uid: int) -> Req | None:

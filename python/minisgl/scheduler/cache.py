@@ -33,26 +33,26 @@ class CacheManager:
     def available_size(self) -> int:
         return self.prefix_cache.size_info.evictable_size + len(self.free_slots) * self.page_size
 
-    def lock(self, handle: BaseCacheHandle) -> None:
+    def lock(self, handle: BaseCacheHandle) -> None: ## similar to counter
         self.prefix_cache.lock_handle(handle, unlock=False)
 
     def unlock(self, handle: BaseCacheHandle) -> None:
         self.prefix_cache.lock_handle(handle, unlock=True)
 
-    def allocate_paged(self, reqs: List[Req]) -> None:
+    def allocate_paged(self, reqs: List[Req]) -> None: ## allocate page, fill in  page table
         needed_pages = 0
         allocation_info: List[Tuple[int, int, int]] = []
         for req in reqs:
             first_page = div_ceil(req.cached_len, self.page_size)
-            last_page = div_ceil(req.device_len, self.page_size)
-            if last_page > first_page:
+            last_page = div_ceil(req.device_len, self.page_size) 
+            if last_page > first_page: ## cache not cover all computation
                 needed_pages += last_page - first_page
                 allocation_info.append((req.table_idx, first_page, last_page))
         if needed_pages > 0:
-            allocated = self._page_to_token(self._allocate(needed_pages))
+            allocated = self._page_to_token(self._allocate(needed_pages)) ## all free pysical slot index
             _write_page_table(self.page_table, allocated, allocation_info, self.page_size)
 
-    def cache_req(self, req: Req, *, finished: bool) -> None:
+    def cache_req(self, req: Req, *, finished: bool) -> None: ## has a bug, kv cache update
         # ==================================== valid cache region ====================================
         # [0, req.cached_len)                       This part is valid for attention kernel read/write.
         # [0, old_handle.cached_len)                This part is in the prefix cache before prefill.
@@ -71,10 +71,16 @@ class CacheManager:
         # unlock until all operations on handle is done
         self.unlock(old_handle)
         # this part is already in the prefix cache, free it
-        self._free(page_indices[old_handle.cached_len : cached_len])
+        if cached_len > old_handle.cached_len:
+            self._free(page_indices[old_handle.cached_len : cached_len].clone())
         if finished:  # this tail part should be freed
             self._free(page_indices[new_handle.cached_len :])
         else:  # keep the tail part, update the handle
+            if cached_len > old_handle.cached_len:
+                matched_indices = new_handle.get_matched_indices()
+                page_indices[old_handle.cached_len : cached_len].copy_(
+                    matched_indices[old_handle.cached_len : cached_len]
+                )
             req.cache_handle = new_handle
             self.lock(new_handle)
 
@@ -105,10 +111,10 @@ class CacheManager:
 
     def _allocate(self, needed_pages: int) -> torch.Tensor:
         if needed_pages > (free_pages := len(self.free_slots)):
-            evicted = self.prefix_cache.evict((needed_pages - free_pages) * self.page_size)
+            evicted = self.prefix_cache.evict((needed_pages - free_pages) * self.page_size) ## free useless prefix cache
             self.free_slots = torch.cat([self.free_slots, evicted[:: self.page_size]])
             assert len(self.free_slots) >= needed_pages, "Eviction did not free enough space."
-        allocated = self.free_slots[:needed_pages]
+        allocated = self.free_slots[:needed_pages] ## from front to end
         self.free_slots = self.free_slots[needed_pages:]
         return allocated
 
@@ -143,4 +149,4 @@ def _write_page_table(
     assert offset == needed_tokens, "Mismatch in allocated tokens and filled tokens."
     table_idxs = table_idx_host.to(page_table.device, non_blocking=True)
     offsets = positions_host.to(page_table.device, non_blocking=True)
-    page_table[table_idxs, offsets] = allocated
+    page_table[table_idxs, offsets] = allocated ## very effective, prepare index first

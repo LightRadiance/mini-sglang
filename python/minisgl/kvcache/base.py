@@ -38,8 +38,8 @@ class BaseKVCachePool(ABC):
 
 
 @dataclass(frozen=True)
-class BaseCacheHandle(ABC):
-    cached_len: int
+class BaseCacheHandle(ABC): ## for matched
+    cached_len: int 
 
     @abstractmethod
     def get_matched_indices(self) -> torch.Tensor: ...
