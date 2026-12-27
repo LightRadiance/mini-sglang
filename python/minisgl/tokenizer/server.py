@@ -40,9 +40,9 @@ def tokenize_worker(
     model_source: str = "huggingface",
     ack_queue: mp.Queue[str] | None = None,
 ) -> None:
-    send_backend = ZmqPushQueue(backend_addr, create=False, encoder=BaseBackendMsg.encoder)
-    send_frontend = ZmqPushQueue(frontend_addr, create=False, encoder=BaseFrontendMsg.encoder)
-    recv_listener = ZmqPullQueue(addr, create=create, decoder=BatchTokenizerMsg.decoder)
+    send_backend = ZmqPushQueue(backend_addr, create=False, encoder=BaseBackendMsg.encoder) ## send to Scheduler
+    send_frontend = ZmqPushQueue(frontend_addr, create=False, encoder=BaseFrontendMsg.encoder) ## send to Frontend 
+    recv_listener = ZmqPullQueue(addr, create=create, decoder=BatchTokenizerMsg.decoder) ## receive from Frontend
     assert local_bs > 0
     tokenizer = load_tokenizer(tokenizer_path)
     logger = init_logger(__name__, f"tokenizer_{tokenizer_id}")

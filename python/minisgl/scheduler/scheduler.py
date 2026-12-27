@@ -70,6 +70,8 @@ class Scheduler(SchedulerIOMixin):
         self.eos_token_id = self.tokenizer.eos_token_id
         self.token_pool = self.table_manager.token_pool
         self.prefill_budget = config.max_extend_tokens
+        self.max_consecutive_prefill = config.max_consecutive_prefill
+        self._consecutive_prefill = 0
         # self.config = config
 
         # Initialize the I/O mixin
@@ -151,6 +153,11 @@ class Scheduler(SchedulerIOMixin):
                 req.append_host(next_token.unsqueeze(0))
                 next_token = int(next_token.item())
                 finished = not req.can_decode
+                if req.sampling_params.actual_max_tokens is not None:
+                    generated = req.max_device_len - req.output_len
+                    # req.input_ids has grown by 1 per generated token; initial prompt_len = max_device_len - output_len
+                    if len(req.input_ids) - generated >= req.sampling_params.actual_max_tokens:
+                        finished = True
                 if not req.sampling_params.ignore_eos:
                     finished |= next_token == self.eos_token_id
                 reply.append(DetokenizeMsg(uid=req.uid, next_token=next_token, finished=finished))
@@ -217,11 +224,30 @@ class Scheduler(SchedulerIOMixin):
         )
 
     def _schedule_next_batch(self) -> ForwardInput | None:
-        # TODO: support other policies: e.g. DECODE first
-        batch = (
-            self.prefill_manager.schedule_next_batch(self.prefill_budget)
-            or self.decode_manager.schedule_next_batch()
+        # [original]
+        # # TODO: support other policies: e.g. DECODE first
+        # batch = (
+        #     self.prefill_manager.schedule_next_batch(self.prefill_budget)
+        #     or self.decode_manager.schedule_next_batch()
+        # )
+        # return self._prepare_batch(batch) if batch else None
+        force_decode = (
+            self.max_consecutive_prefill > 0
+            and self._consecutive_prefill >= self.max_consecutive_prefill
+            and self.decode_manager.runnable
         )
+        if force_decode:
+            batch = self.decode_manager.schedule_next_batch()
+        else:
+            batch = (
+                self.prefill_manager.schedule_next_batch(self.prefill_budget)
+                or self.decode_manager.schedule_next_batch()
+            )
+        if batch is not None:
+            if batch.is_prefill:
+                self._consecutive_prefill += 1
+            else:
+                self._consecutive_prefill = 0
         return self._prepare_batch(batch) if batch else None
 
     def _forward(self, forward_input: ForwardInput) -> ForwardOutput:

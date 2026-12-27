@@ -60,7 +60,7 @@ def launch_server(run_shell: bool = False) -> None:
             new_args = replace(
                 server_args,
                 tp_info=DistributedInfo(i, world_size),
-            )
+            ) ## different rank has different tp info
             mp.Process(
                 target=_run_scheduler,
                 args=(new_args, ack_queue),

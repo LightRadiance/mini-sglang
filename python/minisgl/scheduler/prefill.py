@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, List, Tuple
 
 import torch
 from minisgl.core import Batch, Req
-from minisgl.utils import init_logger
+from minisgl.utils import div_ceil, init_logger
 
 from .utils import PendingReq
 
@@ -36,6 +36,14 @@ class PrefillAdder:
     cache_manager: CacheManager
     table_manager: TableManager
 
+    def _estimate_reserved_tokens(self, pending_req: PendingReq, cached_len: int) -> int:
+        """Exact page-aligned future KV tokens needed from cached_len to completion."""
+        page_size = self.cache_manager.page_size
+        max_kv_len = pending_req.input_len + max(pending_req.output_len - 1, 0)
+        total_pages = div_ceil(max_kv_len, page_size)
+        allocated_pages = div_ceil(cached_len, page_size)
+        return max(total_pages - allocated_pages, 0) * page_size
+
     def _try_allocate_one(self, req: PendingReq) -> Tuple[BaseCacheHandle, int] | None:
         if self.table_manager.available_size == 0:
             return None
@@ -43,9 +51,12 @@ class PrefillAdder:
         # TODO: consider host cache match case
         handle = self.cache_manager.match_req(req).cuda_handle
         cached_len = handle.cached_len ## find the matched cached len
-        # TODO: better estimate policy ## conservative policy
-        extend_len = req.input_len - cached_len
-        estimated_len = extend_len + req.output_len ## estimated max kv cache space
+        # [original]
+        # # TODO: better estimate policy ## conservative policy
+        # extend_len = req.input_len - cached_len
+        # estimated_len = extend_len + req.output_len ## estimated max kv cache space
+        # Exact page-level conservative reservation
+        estimated_len = self._estimate_reserved_tokens(req, cached_len)
 
         if estimated_len + self.reserved_size > self.cache_manager.available_size:
             return None
@@ -74,7 +85,9 @@ class PrefillAdder:
         is_chunked = chunk_size < remain_len
         CLS = ChunkedReq if is_chunked else Req
         self.token_budget -= chunk_size
-        self.reserved_size += remain_len + pending_req.output_len
+        # [original]
+        # self.reserved_size += remain_len + pending_req.output_len
+        self.reserved_size += self._estimate_reserved_tokens(pending_req, cached_len)
         # NOTE: update the tokens ids only; new pages will be allocated in the scheduler
         _slice = slice(cached_len, cached_len + chunk_size)
         device_ids = self.table_manager.token_pool[table_idx, _slice]
